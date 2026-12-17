@@ -50,6 +50,13 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 }
 
 func (c *Controller) nodeInfoMonitor() (err error) {
+	// Even an unavailable panel cannot extend a lease.
+	live := validUsers(c.userList, time.Now().Unix())
+	if len(live) != len(c.userList) {
+		if err := c.applyUsers(live); err != nil {
+			return nil
+		}
+	}
 	// get node info
 	newN, err := c.apiClient.GetNodeInfo()
 	if err != nil {
@@ -67,6 +74,9 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 			"err": err,
 		}).Error("Get user list failed")
 		return nil
+	}
+	if newU != nil {
+		newU = validUsers(newU, time.Now().Unix())
 	}
 	// get user alive
 	newA, err := c.apiClient.GetUserAlive()
@@ -172,9 +182,24 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 		c.limiter.AliveList = newA
 	}
 	// node no changed, check users
-	if len(newU) == 0 {
+	if newU == nil {
 		return nil
 	}
+	_ = c.applyUsers(newU) // errors are logged and retried on subsequent polls
+	return nil
+}
+
+func validUsers(users []panel.UserInfo, now int64) []panel.UserInfo {
+	out := make([]panel.UserInfo, 0, len(users))
+	for _, u := range users {
+		if u.LeaseExpires == 0 || u.LeaseExpires > now {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (c *Controller) applyUsers(newU []panel.UserInfo) (err error) {
 	deleted, added := compareUserList(c.userList, newU)
 	if len(deleted) > 0 {
 		// have deleted users
@@ -184,7 +209,7 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 				"tag": c.tag,
 				"err": err,
 			}).Error("Delete users failed")
-			return nil
+			return err
 		}
 	}
 	if len(added) > 0 {
@@ -199,7 +224,7 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 				"tag": c.tag,
 				"err": err,
 			}).Error("Add users failed")
-			return nil
+			return err
 		}
 	}
 	if len(added) > 0 || len(deleted) > 0 {

@@ -27,6 +27,9 @@ func (b *Sing) AddUsers(p *core.AddUsersParams) (added int, err error) {
 	defer b.users.mapLock.Unlock()
 	for i := range p.Users {
 		b.users.uidMap[p.Users[i].Uuid] = p.Users[i].Id
+		if p.Users[i].Grant != "" {
+			b.users.uidMap[p.Tag+"|"+p.Users[i].Grant] = p.Users[i].Id
+		}
 	}
 	switch p.NodeInfo.Type {
 	case "vless":
@@ -118,6 +121,7 @@ func (b *Sing) AddUsers(p *core.AddUsersParams) (added int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	b.hookServer.sessions.allow(p.Tag, p.Users)
 	return len(p.Users), err
 }
 
@@ -209,6 +213,12 @@ func (b *Sing) DelUsers(users []panel.UserInfo, tag string, info *panel.NodeInfo
 		}
 		delete(b.users.uidMap, users[i].Uuid)
 		uuids[i] = users[i].Uuid
+	}
+	for _, grant := range b.hookServer.sessions.remove(tag, users) {
+		delete(b.users.uidMap, grant)
+		if v, ok := b.hookServer.counter.Load(tag); ok {
+			v.(*counter.TrafficCounter).Delete(grant)
+		}
 	}
 	err := del.DelUsers(uuids)
 	if err != nil {

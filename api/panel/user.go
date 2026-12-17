@@ -16,10 +16,12 @@ type OnlineUser struct {
 }
 
 type UserInfo struct {
-	Id          int    `json:"id" msgpack:"id"`
-	Uuid        string `json:"uuid" msgpack:"uuid"`
-	SpeedLimit  int    `json:"speed_limit" msgpack:"speed_limit"`
-	DeviceLimit int    `json:"device_limit" msgpack:"device_limit"`
+	Grant        string `json:"grant" msgpack:"grant"`
+	LeaseExpires int64  `json:"lease_expires" msgpack:"lease_expires"`
+	Id           int    `json:"id" msgpack:"id"`
+	Uuid         string `json:"uuid" msgpack:"uuid"`
+	SpeedLimit   int    `json:"speed_limit" msgpack:"speed_limit"`
+	DeviceLimit  int    `json:"device_limit" msgpack:"device_limit"`
 }
 
 type UserListBody struct {
@@ -86,6 +88,9 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 			userlist.Users = append(userlist.Users, u)
 		}
 	}
+	if userlist.Users == nil {
+		userlist.Users = []UserInfo{}
+	}
 	c.userEtag = r.Header().Get("ETag")
 	return userlist.Users, nil
 }
@@ -121,12 +126,24 @@ type UserTraffic struct {
 	Download int64
 }
 
-// ReportUserTraffic reports the user traffic
-func (c *Client) ReportUserTraffic(userTraffic []UserTraffic) error {
+func aggregateTraffic(userTraffic []UserTraffic) map[int][]int64 {
 	data := make(map[int][]int64, len(userTraffic))
 	for i := range userTraffic {
-		data[userTraffic[i].UID] = []int64{userTraffic[i].Upload, userTraffic[i].Download}
+		row := userTraffic[i]
+		pair := data[row.UID]
+		if pair == nil {
+			pair = make([]int64, 2)
+		}
+		pair[0] += row.Upload
+		pair[1] += row.Download
+		data[row.UID] = pair
 	}
+	return data
+}
+
+// ReportUserTraffic bills all active credentials for an account together.
+func (c *Client) ReportUserTraffic(userTraffic []UserTraffic) error {
+	data := aggregateTraffic(userTraffic)
 	const path = "/api/v1/server/UniProxy/push"
 	r, err := c.client.R().
 		SetBody(data).
