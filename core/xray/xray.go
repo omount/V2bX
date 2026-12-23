@@ -7,6 +7,7 @@ import (
 
 	"encoding/json/v2"
 
+	"github.com/InazumaV/V2bX/api/panel"
 	"github.com/InazumaV/V2bX/conf"
 	vCore "github.com/InazumaV/V2bX/core"
 	"github.com/InazumaV/V2bX/core/xray/app/dispatcher"
@@ -40,15 +41,19 @@ type Xray struct {
 }
 
 type UserMap struct {
-	uidMap  map[string]int
-	mapLock sync.RWMutex
+	grantMap map[string]string
+	sinks    map[string]func([]panel.UserTraffic) error
+	uidMap   map[string]int
+	mapLock  sync.RWMutex
 }
 
 func New(c *conf.CoreConfig) (vCore.Core, error) {
 	return &Xray{
 		Server: getCore(c.XrayConfig),
 		users: &UserMap{
-			uidMap: make(map[string]int),
+			uidMap:   make(map[string]int),
+			grantMap: make(map[string]string),
+			sinks:    make(map[string]func([]panel.UserTraffic) error),
 		},
 		nodeReportMinTrafficBytes: make(map[string]int64),
 	}, nil

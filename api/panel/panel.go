@@ -17,6 +17,7 @@ import (
 // Panel is the interface for different panel's api.
 
 type Client struct {
+	queue            *grantQueue
 	client           *resty.Client
 	APIHost          string
 	APISendIP        string
@@ -36,7 +37,7 @@ func New(c *conf.ApiConfig) (*Client, error) {
 		client = resty.NewWithLocalAddr(&net.TCPAddr{
 			IP: net.ParseIP(c.APISendIP),
 		})
-	} else {	
+	} else {
 		client = resty.New()
 	}
 	client.SetRetryCount(3)
@@ -77,7 +78,15 @@ func New(c *conf.ApiConfig) (*Client, error) {
 		"node_id":   strconv.Itoa(c.NodeID),
 		"token":     c.Key,
 	})
-	return &Client{
+	var q *grantQueue
+	if c.GrantSpoolDir != "" {
+		var err error
+		q, err = openQueue(c.GrantSpoolDir, c.NodeID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Client{queue: q,
 		client:    client,
 		Token:     c.Key,
 		APIHost:   c.APIHost,

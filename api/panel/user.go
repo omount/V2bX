@@ -16,6 +16,7 @@ type OnlineUser struct {
 }
 
 type UserInfo struct {
+	Fallback     bool   `json:"fallback" msgpack:"fallback"`
 	Grant        string `json:"grant" msgpack:"grant"`
 	LeaseExpires int64  `json:"lease_expires" msgpack:"lease_expires"`
 	Id           int    `json:"id" msgpack:"id"`
@@ -35,8 +36,11 @@ type AliveMap struct {
 // GetUserList will pull user from v2board
 func (c *Client) GetUserList() ([]UserInfo, error) {
 	const path = "/api/v1/server/UniProxy/user"
-	r, err := c.client.R().
-		SetHeader("If-None-Match", c.userEtag).
+	req := c.client.R()
+	if c.GrantMode() {
+		req.SetHeader("X-Grant-Protocol", "1").SetQueryParam("grant_version", "1")
+	}
+	r, err := req.SetHeader("If-None-Match", c.userEtag).
 		SetHeader("X-Response-Format", "msgpack").
 		SetDoNotParseResponse(true).
 		Get(path)
@@ -45,6 +49,9 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 	}
 	defer r.RawResponse.Body.Close()
 
+	if c.GrantMode() && (r.Header().Get("X-Grant-Protocol") != "1" || r.StatusCode() != 200) {
+		return nil, fmt.Errorf("full grant snapshot required")
+	}
 	if r.StatusCode() == 304 {
 		return nil, nil
 	}
@@ -91,7 +98,13 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 	if userlist.Users == nil {
 		userlist.Users = []UserInfo{}
 	}
-	c.userEtag = r.Header().Get("ETag")
+	if c.GrantMode() {
+		if err := c.queue.accept(userlist.Users, r.Header().Get("X-Grant-Revision")); err != nil {
+			return nil, err
+		}
+	} else {
+		c.userEtag = r.Header().Get("ETag")
+	}
 	return userlist.Users, nil
 }
 
@@ -121,6 +134,7 @@ func (c *Client) GetUserAlive() (map[int]int, error) {
 }
 
 type UserTraffic struct {
+	GrantID  string
 	UID      int
 	Upload   int64
 	Download int64
@@ -143,6 +157,9 @@ func aggregateTraffic(userTraffic []UserTraffic) map[int][]int64 {
 
 // ReportUserTraffic bills all active credentials for an account together.
 func (c *Client) ReportUserTraffic(userTraffic []UserTraffic) error {
+	if c.GrantMode() {
+		return fmt.Errorf("legacy push disabled for grants")
+	}
 	data := aggregateTraffic(userTraffic)
 	const path = "/api/v1/server/UniProxy/push"
 	r, err := c.client.R().

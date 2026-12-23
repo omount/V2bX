@@ -24,13 +24,14 @@ type rawNodeConfig struct {
 }
 
 type ApiConfig struct {
-	APIHost      string `json:"ApiHost"`
-	APISendIP    string `json:"ApiSendIP"`
-	NodeID       int    `json:"NodeID"`
-	Key          string `json:"ApiKey"`
-	NodeType     string `json:"NodeType"`
-	Timeout      int    `json:"Timeout"`
-	RuleListPath string `json:"RuleListPath"`
+	GrantSpoolDir string `json:"GrantSpoolDir"`
+	APIHost       string `json:"ApiHost"`
+	APISendIP     string `json:"ApiSendIP"`
+	NodeID        int    `json:"NodeID"`
+	Key           string `json:"ApiKey"`
+	NodeType      string `json:"NodeType"`
+	Timeout       int    `json:"Timeout"`
+	RuleListPath  string `json:"RuleListPath"`
 }
 
 func (n *NodeConfig) UnmarshalJSON(data []byte) (err error) {
