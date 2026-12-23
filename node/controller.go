@@ -2,6 +2,8 @@ package node
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/InazumaV/V2bX/api/panel"
@@ -13,6 +15,12 @@ import (
 )
 
 type Controller struct {
+	grantMu                   sync.Mutex
+	grantCore                 grantMeter
+	reportAt                  atomic.Int64
+	grantedAt                 int64
+	closed                    bool
+	expiry                    *task.Task
 	server                    vCore.Core
 	apiClient                 *panel.Client
 	tag                       string
@@ -46,6 +54,11 @@ func (c *Controller) Start() error {
 	node, err := c.apiClient.GetNodeInfo()
 	if err != nil {
 		return fmt.Errorf("get node info error: %s", err)
+	}
+	if c.apiClient.GrantMode() {
+		if err := c.prepareGrantNode(node); err != nil {
+			return err
+		}
 	}
 	// Update user
 	c.userList, err = c.apiClient.GetUserList()
@@ -81,6 +94,11 @@ func (c *Controller) Start() error {
 	if err != nil {
 		return fmt.Errorf("add new node error: %s", err)
 	}
+	if c.apiClient.GrantMode() {
+		c.grantCore.SetGrantSink(c.tag, c.apiClient.PersistGrants)
+		c.grantedAt = time.Now().Unix()
+		c.userList = validUsers(c.userList, c.grantedAt)
+	}
 	added, err := c.server.AddUsers(&vCore.AddUsersParams{
 		Tag:      c.tag,
 		Users:    c.userList,
@@ -97,6 +115,20 @@ func (c *Controller) Start() error {
 
 // Close implement the Close() function of the service interface
 func (c *Controller) Close() error {
+	if c.apiClient.GrantMode() {
+		c.grantMu.Lock()
+		defer c.grantMu.Unlock()
+		c.closed = true
+		if c.expiry != nil {
+			c.expiry.Close()
+		}
+		if c.grantCore != nil {
+			if err := c.grantCore.CheckpointGrants(c.tag); err != nil {
+				log.WithError(err).Error("Final grant checkpoint failed")
+			}
+			c.grantCore.SetGrantSink(c.tag, nil)
+		}
+	}
 	limiter.DeleteLimiter(c.tag)
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()

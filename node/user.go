@@ -1,14 +1,34 @@
 package node
 
 import (
-	"strconv"
+	"fmt"
+	"time"
 
 	"github.com/InazumaV/V2bX/api/panel"
 	log "github.com/sirupsen/logrus"
 )
 
 func (c *Controller) reportUserTrafficTask() (err error) {
-	userTraffic, _ := c.server.GetUserTrafficSlice(c.tag, true)
+	var userTraffic []panel.UserTraffic
+	if c.apiClient.GrantMode() {
+		c.grantMu.Lock()
+		if c.closed {
+			c.grantMu.Unlock()
+			return nil
+		}
+		err = c.grantCore.CheckpointGrants(c.tag)
+		c.grantMu.Unlock()
+		if err == nil {
+			err = c.apiClient.FlushGrants()
+		}
+		if err != nil {
+			log.WithError(err).Error("Grant delivery pending")
+			return nil
+		}
+		c.reportAt.Store(time.Now().Unix())
+	} else {
+		userTraffic, _ = c.server.GetUserTrafficSlice(c.tag, true)
+	}
 	if len(userTraffic) > 0 {
 		err = c.apiClient.ReportUserTraffic(userTraffic)
 		if err != nil {
@@ -59,15 +79,18 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 	return nil
 }
 
+func userKey(u panel.UserInfo) string {
+	return fmt.Sprintf("%q/%d/%d/%q/%d", u.Uuid, u.Id, u.SpeedLimit, u.Grant, u.DeviceLimit)
+}
 func compareUserList(old, new []panel.UserInfo) (deleted, added []panel.UserInfo) {
 	oldMap := make(map[string]int)
 	for i, user := range old {
-		key := user.Uuid + strconv.Itoa(user.SpeedLimit)
+		key := userKey(user)
 		oldMap[key] = i
 	}
 
 	for _, user := range new {
-		key := user.Uuid + strconv.Itoa(user.SpeedLimit)
+		key := userKey(user)
 		if _, exists := oldMap[key]; !exists {
 			added = append(added, user)
 		} else {

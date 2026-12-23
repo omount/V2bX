@@ -87,3 +87,32 @@ GOEXPERIMENT=jsonv2 go build -v -o build_assets/V2bX -tags "sing xray hysteria2 
 ## Stars 增长记录
 
 [![Stargazers over time](https://starchart.cc/wyx2685/V2bX.svg)](https://starchart.cc/wyx2685/V2bX)
+
+### Grant metering pilot (default off)
+
+Only enable this on one **single-core Xray VLESS** node after its API pilot
+has been enabled. Set `ApiConfig.GrantSpoolDir` to an absolute persistent
+private directory, unique to this API instance. Use one writer per node ID.
+A container must mount this directory across restarts. Pull and push intervals
+must each be 1–30 seconds. Restart to change the node configuration in this mode.
+Omitting the directory retains the legacy UID reporting path.
+
+* A full `/api/v1/server/UniProxy/user` snapshot must echo
+  `X-Grant-Protocol: 1` and supply a strictly increasing `X-Grant-Revision`.
+  Both requests use `grant_version=1`, the protocol header and the regular
+  node authentication. Every credential requires a grant and Unix lease expiry.
+* The Xray collector persists raw per-grant deltas to disk before subtracting
+  them from the counters, including during credential removal. It sends the
+  oldest pending batch to `/api/v1/server/UniProxy/grant-push` until HTTP 200
+  includes the matching `batch_id` and `status: ok`. Never clear the spool
+  to resolve a failed ack. Restart after preserving the spool and fixing the
+  upstream problem. Unsampled memory counters are not crash durable.
+* Leases are checked locally once per second. A stale user feed or unconfirmed
+  metering for 120 seconds removes access. These are scheduling targets, not a
+  strict byte ceiling. Sing, Hy2, multi-core selectors and unrestricted
+  fallback access are excluded. Destination allowlists and live tunnel
+  acceptance remain prerequisites to enabling fallback.
+
+Run with `GOEXPERIMENT=jsonv2`: `go test ./api/panel ./core/xray ./node -run 'TestGrant|TestLease' -count=1`.
+Tests that perform external ACME registration require the explicit
+`acme_integration` build tag.

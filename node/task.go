@@ -16,6 +16,11 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 		Interval: node.PullInterval,
 		Execute:  c.nodeInfoMonitor,
 	}
+	if c.apiClient.GrantMode() {
+		c.nodeInfoMonitorPeriodic.Execute = c.refreshGrants
+		c.expiry = &task.Task{Interval: time.Second, Execute: c.expireGrants}
+		_ = c.expiry.Start(false)
+	}
 	// fetch user list task
 	c.userReportPeriodic = &task.Task{
 		Interval: node.PushInterval,
