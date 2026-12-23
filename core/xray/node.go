@@ -17,6 +17,9 @@ type DNSConfig struct {
 }
 
 func (c *Xray) AddNode(tag string, info *panel.NodeInfo, config *conf.Options) error {
+	if info.FallbackOnly && (info.Type != "vless" || config.XrayOptions == nil || config.XrayOptions.EnableFallback || tag == "") {
+		return fmt.Errorf("FallbackOnly requires a tagged VLESS inbound without fallback forwarding")
+	}
 	c.nodeReportMinTrafficBytes[tag] = config.ReportMinTraffic * 1024
 	err := updateDNSConfig(info)
 	if err != nil {
@@ -25,6 +28,9 @@ func (c *Xray) AddNode(tag string, info *panel.NodeInfo, config *conf.Options) e
 	inboundConfig, err := buildInbound(config, info, tag)
 	if err != nil {
 		return fmt.Errorf("build inbound error: %s", err)
+	}
+	if info.FallbackOnly {
+		c.dispatcher.RestrictFallback(tag)
 	}
 	err = c.addInbound(inboundConfig)
 	if err != nil {

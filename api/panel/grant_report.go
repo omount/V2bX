@@ -32,6 +32,7 @@ type queueState struct {
 	Pending  []GrantBatch
 }
 type grantQueue struct {
+	fallbackOnly bool
 	// Volatile: a restarted process must apply a fresh snapshot before advertising.
 	applied   int64
 	meteredAt time.Time
@@ -148,7 +149,7 @@ func (q *grantQueue) accept(users []UserInfo, revision string) error {
 	}
 	seen := map[string]bool{}
 	for _, u := range users {
-		if u.Grant == "" || u.Uuid == "" || u.LeaseExpires <= 0 || u.Id <= 0 || seen[u.Uuid] || u.Fallback {
+		if u.Grant == "" || u.Uuid == "" || u.LeaseExpires <= 0 || u.Id <= 0 || seen[u.Uuid] || u.Fallback != q.fallbackOnly || !validFallbackDomains(u) {
 			return errors.New("unsupported or malformed grant")
 		}
 		seen[u.Uuid] = true

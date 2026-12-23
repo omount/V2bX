@@ -81,7 +81,7 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 }
 
 func userKey(u panel.UserInfo) string {
-	return fmt.Sprintf("%q/%d/%d/%q/%d", u.Uuid, u.Id, u.SpeedLimit, u.Grant, u.DeviceLimit)
+	return fmt.Sprintf("%q/%d/%d/%q/%d/%t/%q", u.Uuid, u.Id, u.SpeedLimit, u.Grant, u.DeviceLimit, u.Fallback, u.FallbackDomains)
 }
 func compareUserList(old, new []panel.UserInfo) (deleted, added []panel.UserInfo) {
 	oldMap := make(map[string]int)

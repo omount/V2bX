@@ -16,13 +16,14 @@ type OnlineUser struct {
 }
 
 type UserInfo struct {
-	Fallback     bool   `json:"fallback" msgpack:"fallback"`
-	Grant        string `json:"grant" msgpack:"grant"`
-	LeaseExpires int64  `json:"lease_expires" msgpack:"lease_expires"`
-	Id           int    `json:"id" msgpack:"id"`
-	Uuid         string `json:"uuid" msgpack:"uuid"`
-	SpeedLimit   int    `json:"speed_limit" msgpack:"speed_limit"`
-	DeviceLimit  int    `json:"device_limit" msgpack:"device_limit"`
+	FallbackDomains []string `json:"fallback_domains" msgpack:"fallback_domains"`
+	Fallback        bool     `json:"fallback" msgpack:"fallback"`
+	Grant           string   `json:"grant" msgpack:"grant"`
+	LeaseExpires    int64    `json:"lease_expires" msgpack:"lease_expires"`
+	Id              int      `json:"id" msgpack:"id"`
+	Uuid            string   `json:"uuid" msgpack:"uuid"`
+	SpeedLimit      int      `json:"speed_limit" msgpack:"speed_limit"`
+	DeviceLimit     int      `json:"device_limit" msgpack:"device_limit"`
 }
 
 type UserListBody struct {
@@ -37,6 +38,9 @@ type AliveMap struct {
 func (c *Client) GetUserList() ([]UserInfo, error) {
 	const path = "/api/v1/server/UniProxy/user"
 	req := c.client.R()
+	if c.FallbackOnly() {
+		req.SetHeader("X-Grant-Fallback", "1")
+	}
 	if c.GrantMode() {
 		req.SetHeader("X-Grant-Protocol", "1").SetQueryParam("grant_version", "1")
 		if revision := c.appliedRevision(); revision != "" {
@@ -54,6 +58,9 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 
 	if c.GrantMode() && (r.Header().Get("X-Grant-Protocol") != "1" || r.StatusCode() != 200) {
 		return nil, fmt.Errorf("full grant snapshot required")
+	}
+	if c.FallbackOnly() && r.Header().Get("X-Grant-Fallback") != "1" {
+		return nil, fmt.Errorf("missing fallback policy acknowledgement")
 	}
 	if r.StatusCode() == 304 {
 		return nil, nil
@@ -106,6 +113,11 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 			return nil, err
 		}
 	} else {
+		for _, u := range userlist.Users {
+			if u.Fallback || len(u.FallbackDomains) > 0 {
+				return nil, fmt.Errorf("fallback requires grant mode")
+			}
+		}
 		c.userEtag = r.Header().Get("ETag")
 	}
 	return userlist.Users, nil

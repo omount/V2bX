@@ -23,6 +23,7 @@ func (c *Controller) prepareGrantNode(n *panel.NodeInfo) error {
 	if err := c.apiClient.FlushGrants(); err != nil {
 		return err
 	}
+	n.FallbackOnly = c.apiClient.FallbackOnly()
 	c.grantCore = m
 	c.reportAt.Store(time.Now().Unix())
 	return nil
@@ -52,6 +53,14 @@ func (c *Controller) refreshGrants() error {
 	// No network operations under the expiry lock.
 	users, err := c.apiClient.GetUserList()
 	if err != nil || users == nil {
+		if c.apiClient.FallbackOnly() {
+			c.grantMu.Lock()
+			if !c.closed {
+				c.apiClient.ClearAppliedGrant()
+				c.replaceGrants(nil)
+			}
+			c.grantMu.Unlock()
+		}
 		log.WithError(err).Warn("Grant refresh unavailable")
 		return nil
 	}

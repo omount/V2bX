@@ -5,6 +5,7 @@ package dispatcher
 import (
 	"context"
 	"fmt"
+	stdnet "net"
 	"regexp"
 	"strings"
 	"sync"
@@ -102,6 +103,7 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
+	fallback     sync.Map
 	ohm          outbound.Manager
 	router       routing.Router
 	policy       policy.Manager
@@ -293,7 +295,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	if err != nil {
 		return nil, err
 	}
-	if !sniffingRequest.Enabled {
+	if d.restricted(ctx) || !sniffingRequest.Enabled {
 		go d.routedDispatch(ctx, outbound, destination, l, "")
 	} else {
 		go func() {
@@ -402,7 +404,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 	}
 
 	sniffingRequest := content.SniffingRequest
-	if !sniffingRequest.Enabled {
+	if d.restricted(ctx) || !sniffingRequest.Enabled {
 		d.routedDispatch(ctx, outbound, destination, limit, "")
 	} else {
 		cReader := &cachedReader{
@@ -536,6 +538,19 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		}
 	}
 
+	if d.restricted(ctx) {
+		pinned, ok := d.pinFallback(ctx, sessionInbound, link, ob.OriginalTarget, stdnet.DefaultResolver.LookupNetIP)
+		if !ok {
+			common.Close(link.Writer)
+			common.Interrupt(link.Reader)
+			return
+		}
+		// Only the node's own freedom outbound may dial the validated IP.
+		ob.Target = pinned
+		ob.RouteTarget = net.Destination{}
+		destination = pinned
+		ctx = session.SetForcedOutboundTagToContext(ctx, sessionInbound.Tag)
+	}
 	var handler outbound.Handler
 
 	routingLink := routing_session.AsRoutingContext(ctx)

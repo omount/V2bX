@@ -24,6 +24,7 @@ type rawNodeConfig struct {
 }
 
 type ApiConfig struct {
+	FallbackOnly  bool   `json:"FallbackOnly"`
 	GrantSpoolDir string `json:"GrantSpoolDir"`
 	APIHost       string `json:"ApiHost"`
 	APISendIP     string `json:"ApiSendIP"`

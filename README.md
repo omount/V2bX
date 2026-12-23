@@ -113,9 +113,26 @@ Omitting the directory retains the legacy UID reporting path.
 * Leases are checked locally once per second. A stale user feed or unconfirmed
   metering for 120 seconds removes access. These are scheduling targets, not a
   strict byte ceiling. Sing, Hy2, multi-core selectors and unrestricted
-  fallback access are excluded. Destination allowlists and live tunnel
-  acceptance remain prerequisites to enabling fallback.
+  fallback access are excluded.
 
-Run with `GOEXPERIMENT=jsonv2`: `go test ./api/panel ./core/xray ./node -run 'TestGrant|TestLease' -count=1`.
+### Restricted fallback pilot
+
+Use a dedicated Xray VLESS node with the grant settings above and
+`ApiConfig.FallbackOnly` set to true. Disable VLESS fallback forwarding.
+Both sides of the user feed must send `X-Grant-Fallback: 1`. Every user must
+have `fallback: true` and a nonempty `fallback_domains` array of exact
+lowercase ASCII DNS names. Failed refreshes revoke the active snapshot.
+Changes to a user's allowlist disconnect their existing sessions.
+
+Clients must send domain destinations over TCP 443 with matching visible TLS
+SNI. IP destinations, UDP, ECH (including GREASE) and wildcard policies are
+unsupported. The node uses the system resolver, rejects mixed private/public
+answers and pins the validated address to its own freedom outbound. Use a
+trusted resolver and origins that enforce SNI and HTTP authority agreement.
+The encrypted HTTP Host and URL are invisible to the node. Exclude shared
+origins allowing cross-host routing, open proxies and relays. Verify login,
+support, payment and unrelated-site denial through a real tunnel before rollout.
+
+Run with `GOEXPERIMENT=jsonv2`: `go test ./api/panel ./core/xray ./core/xray/app/dispatcher ./node -run 'TestGrant|TestLease|TestFallback' -count=1`.
 Tests that perform external ACME registration require the explicit
 `acme_integration` build tag.

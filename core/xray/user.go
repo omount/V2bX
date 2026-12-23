@@ -39,6 +39,7 @@ func (c *Xray) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) e
 	defer c.users.mapLock.Unlock()
 	for i := range users {
 		user = format.UserTag(tag, users[i].Uuid)
+		c.dispatcher.RemoveFallbackUser(tag, user)
 		err = userManager.RemoveUser(context.Background(), user)
 		if err != nil {
 			return err
@@ -129,10 +130,16 @@ func (c *Xray) AddUsers(p *vCore.AddUsersParams) (added int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("get user manager error: %s", err)
 	}
-	for _, u := range users {
+	for i, u := range users {
 		mUser, err := u.ToMemoryUser()
 		if err != nil {
 			return 0, err
+		}
+		if p.Users[i].Fallback {
+			if !p.NodeInfo.FallbackOnly {
+				return 0, fmt.Errorf("fallback requires restricted inbound")
+			}
+			c.dispatcher.SetFallbackUser(p.Tag, mUser, p.Users[i].FallbackDomains)
 		}
 		err = man.AddUser(context.Background(), mUser)
 		if err != nil {

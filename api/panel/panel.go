@@ -78,6 +78,9 @@ func New(c *conf.ApiConfig) (*Client, error) {
 		"node_id":   strconv.Itoa(c.NodeID),
 		"token":     c.Key,
 	})
+	if c.FallbackOnly && (c.NodeType != "vless" || c.GrantSpoolDir == "") {
+		return nil, errors.New("FallbackOnly requires VLESS grant metering")
+	}
 	var q *grantQueue
 	if c.GrantSpoolDir != "" {
 		var err error
@@ -85,6 +88,7 @@ func New(c *conf.ApiConfig) (*Client, error) {
 		if err != nil {
 			return nil, err
 		}
+		q.fallbackOnly = c.FallbackOnly
 	}
 	return &Client{queue: q,
 		client:    client,
