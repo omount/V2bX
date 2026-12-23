@@ -93,8 +93,9 @@ GOEXPERIMENT=jsonv2 go build -v -o build_assets/V2bX -tags "sing xray hysteria2 
 Only enable this on one **single-core Xray VLESS** node after its API pilot
 has been enabled. Set `ApiConfig.GrantSpoolDir` to an absolute persistent
 private directory, unique to this API instance. Use one writer per node ID.
-A container must mount this directory across restarts. Pull and push intervals
-must each be 1–30 seconds. Restart to change the node configuration in this mode.
+A container must mount this directory across restarts. Use a 1–29 second pull interval and a 1–30 second push interval.
+A node is eligible only after a subsequent poll confirms the last successfully
+applied revision via `X-Grant-Applied` with no pending batches. Restart to change the node configuration in this mode.
 Omitting the directory retains the legacy UID reporting path.
 
 * A full `/api/v1/server/UniProxy/user` snapshot must echo

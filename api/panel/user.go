@@ -39,6 +39,9 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 	req := c.client.R()
 	if c.GrantMode() {
 		req.SetHeader("X-Grant-Protocol", "1").SetQueryParam("grant_version", "1")
+		if revision := c.appliedRevision(); revision != "" {
+			req.SetHeader("X-Grant-Applied", revision)
+		}
 	}
 	r, err := req.SetHeader("If-None-Match", c.userEtag).
 		SetHeader("X-Response-Format", "msgpack").

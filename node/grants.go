@@ -17,8 +17,8 @@ func (c *Controller) prepareGrantNode(n *panel.NodeInfo) error {
 	if !ok || c.server.Type() != "xray" || n.Type != "vless" {
 		return errors.New("grant metering requires single Xray VLESS core")
 	}
-	if n.PullInterval <= 0 || n.PullInterval > 30*time.Second || n.PushInterval <= 0 || n.PushInterval > 30*time.Second {
-		return errors.New("grant intervals must be positive and at most 30 seconds")
+	if n.PullInterval <= 0 || n.PullInterval > 29*time.Second || n.PushInterval <= 0 || n.PushInterval > 30*time.Second {
+		return errors.New("grant intervals must be positive: pull <=29s, push <=30s")
 	}
 	if err := c.apiClient.FlushGrants(); err != nil {
 		return err
@@ -61,7 +61,11 @@ func (c *Controller) refreshGrants() error {
 		return nil
 	}
 	c.grantedAt = time.Now().Unix()
-	c.replaceGrants(grantUsers(users, c.grantedAt, c.grantedAt, c.reportAt.Load()))
+	reported := c.reportAt.Load()
+	c.replaceGrants(grantUsers(users, c.grantedAt, c.grantedAt, reported))
+	if !c.closed && c.grantedAt-reported < 120 {
+		c.apiClient.MarkGrantApplied()
+	}
 	return nil
 }
 

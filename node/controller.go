@@ -108,6 +108,9 @@ func (c *Controller) Start() error {
 		return fmt.Errorf("add users error: %s", err)
 	}
 	log.WithField("tag", c.tag).Infof("Added %d new users", added)
+	if c.apiClient.GrantMode() {
+		c.apiClient.MarkGrantApplied()
+	}
 	c.info = node
 	c.startTasks(node)
 	return nil

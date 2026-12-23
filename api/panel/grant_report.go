@@ -32,9 +32,11 @@ type queueState struct {
 	Pending  []GrantBatch
 }
 type grantQueue struct {
-	mu    sync.Mutex
-	path  string
-	state queueState
+	// Volatile: a restarted process must apply a fresh snapshot before advertising.
+	applied int64
+	mu      sync.Mutex
+	path    string
+	state   queueState
 }
 
 func openQueue(dir string, id int) (*grantQueue, error) {
@@ -148,6 +150,21 @@ func (q *grantQueue) accept(users []UserInfo, revision string) error {
 	s := q.state
 	s.Revision = rev
 	return q.save(s)
+}
+func (c *Client) MarkGrantApplied() {
+	q := c.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.applied = q.state.Revision
+}
+func (c *Client) appliedRevision() string {
+	q := c.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.applied == 0 || q.applied != q.state.Revision || len(q.state.Pending) > 0 {
+		return ""
+	}
+	return strconv.FormatInt(q.applied, 10)
 }
 func (c *Client) GrantMode() bool { return c.queue != nil }
 func (c *Client) PersistGrants(rows []UserTraffic) error {
