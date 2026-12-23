@@ -110,6 +110,8 @@ func (c *Controller) Start() error {
 	log.WithField("tag", c.tag).Infof("Added %d new users", added)
 	if c.apiClient.GrantMode() {
 		c.apiClient.MarkGrantApplied()
+		// Readiness requires a real checkpoint, even for an empty user set.
+		_ = c.reportUserTrafficTask()
 	}
 	c.info = node
 	c.startTasks(node)

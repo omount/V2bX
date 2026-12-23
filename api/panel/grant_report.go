@@ -33,10 +33,11 @@ type queueState struct {
 }
 type grantQueue struct {
 	// Volatile: a restarted process must apply a fresh snapshot before advertising.
-	applied int64
-	mu      sync.Mutex
-	path    string
-	state   queueState
+	applied   int64
+	meteredAt time.Time
+	mu        sync.Mutex
+	path      string
+	state     queueState
 }
 
 func openQueue(dir string, id int) (*grantQueue, error) {
@@ -63,7 +64,12 @@ func openQueue(dir string, id int) (*grantQueue, error) {
 }
 
 // Save the sequence, revision and pending deliveries in a single replacement.
-func (q *grantQueue) save(next queueState) error {
+func (q *grantQueue) save(next queueState) (retErr error) {
+	defer func() {
+		if retErr != nil {
+			q.meteredAt = time.Time{}
+		}
+	}()
 	dir := filepath.Dir(q.path)
 	f, err := os.CreateTemp(dir, ".grant-")
 	if err != nil {
@@ -157,11 +163,33 @@ func (c *Client) MarkGrantApplied() {
 	defer q.mu.Unlock()
 	q.applied = q.state.Revision
 }
+
+// MarkGrantMetered is called only by the counter checkpoint and delivery
+// task. A successful user poll cannot refresh this independent deadline.
+func (c *Client) MarkGrantMetered(err error) {
+	q := c.queue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err != nil || len(q.state.Pending) > 0 {
+		q.meteredAt = time.Time{}
+		return
+	}
+	q.meteredAt = time.Now()
+}
 func (c *Client) appliedRevision() string {
 	q := c.queue
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.applied == 0 || q.applied != q.state.Revision || len(q.state.Pending) > 0 {
+		return ""
+	}
+	// Push interval is capped at 30s, with 15s for scheduling/transport.
+	age := time.Since(q.meteredAt)
+	if age < 0 || age >= 45*time.Second {
+		return ""
+	}
+	if st, err := os.Stat(q.path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		q.meteredAt = time.Time{}
 		return ""
 	}
 	return strconv.FormatInt(q.applied, 10)

@@ -95,7 +95,9 @@ has been enabled. Set `ApiConfig.GrantSpoolDir` to an absolute persistent
 private directory, unique to this API instance. Use one writer per node ID.
 A container must mount this directory across restarts. Use a 1–29 second pull interval and a 1–30 second push interval.
 A node is eligible only after a subsequent poll confirms the last successfully
-applied revision via `X-Grant-Applied` with no pending batches. Restart to change the node configuration in this mode.
+applied revision via `X-Grant-Applied` with no pending batches. A failed checkpoint, missing spool or
+45 seconds without a successful checkpoint and flush suppresses this header
+even if user polls continue to succeed. Restart to change the node configuration in this mode.
 Omitting the directory retains the legacy UID reporting path.
 
 * A full `/api/v1/server/UniProxy/user` snapshot must echo

@@ -1,11 +1,14 @@
 package panel
 
 import (
+	"errors"
 	"fmt"
 	"github.com/InazumaV/V2bX/conf"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestGrantAppliedHandshake(t *testing.T) {
@@ -31,6 +34,7 @@ func TestGrantAppliedHandshake(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 1 || i == 2 {
+			c.MarkGrantMetered(nil)
 			c.MarkGrantApplied()
 		}
 		if i == 2 {
@@ -38,5 +42,44 @@ func TestGrantAppliedHandshake(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestGrantMeterFreshness(t *testing.T) {
+	q, err := openQueue(t.TempDir(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{queue: q}
+	if err = q.accept(nil, "1"); err != nil {
+		t.Fatal(err)
+	}
+	c.MarkGrantApplied()
+	if c.appliedRevision() != "" {
+		t.Fatal("snapshot alone must not advertise readiness")
+	}
+	c.MarkGrantMetered(nil)
+	if c.appliedRevision() != "1" {
+		t.Fatal("fresh checkpoint unavailable")
+	}
+	q.meteredAt = time.Now().Add(-46 * time.Second)
+	if err = q.accept(nil, "2"); err != nil {
+		t.Fatal(err)
+	}
+	c.MarkGrantApplied()
+	if c.appliedRevision() != "" {
+		t.Fatal("poll refreshed stale metering")
+	}
+	c.MarkGrantMetered(nil)
+	c.MarkGrantMetered(errors.New("counter failure"))
+	if c.appliedRevision() != "" {
+		t.Fatal("checkpoint failure ignored")
+	}
+	c.MarkGrantMetered(nil)
+	if err = os.Remove(q.path); err != nil {
+		t.Fatal(err)
+	}
+	if c.appliedRevision() != "" {
+		t.Fatal("missing spool advertised")
 	}
 }

@@ -21,6 +21,7 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 		if err == nil {
 			err = c.apiClient.FlushGrants()
 		}
+		c.apiClient.MarkGrantMetered(err)
 		if err != nil {
 			log.WithError(err).Error("Grant delivery pending")
 			return nil
