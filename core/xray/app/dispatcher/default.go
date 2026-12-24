@@ -103,14 +103,15 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	fallback     sync.Map
-	ohm          outbound.Manager
-	router       routing.Router
-	policy       policy.Manager
-	stats        stats.Manager
-	fdns         dns.FakeDNSEngine
-	Counter      sync.Map
-	LinkManagers sync.Map // map[string]*LinkManager
+	fallback        sync.Map
+	sources, quotas sync.Map
+	ohm             outbound.Manager
+	router          routing.Router
+	policy          policy.Manager
+	stats           stats.Manager
+	fdns            dns.FakeDNSEngine
+	Counter         sync.Map
+	LinkManagers    sync.Map // map[string]*LinkManager
 }
 
 func init() {
@@ -201,6 +202,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context, network net.Network) (*
 		managedWriter := &ManagedWriter{
 			writer:  uplinkWriter,
 			manager: lm,
+			conn:    sessionInbound.Conn,
 		}
 		lm.AddLink(managedWriter, outboundLink.Reader)
 		inboundLink.Writer = managedWriter
@@ -212,15 +214,22 @@ func (d *DefaultDispatcher) getLink(ctx context.Context, network net.Network) (*
 		tc, _ := d.Counter.LoadOrStore(sessionInbound.Tag, counter.NewTrafficCounter())
 		t := tc.(*counter.TrafficCounter)
 		ts := t.GetCounter(user.Email)
-		upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter}
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
-		inboundLink.Writer = &dispatcher.SizeStatWriter{
-			Counter: upcounter,
-			Writer:  inboundLink.Writer,
-		}
-		outboundLink.Writer = &dispatcher.SizeStatWriter{
-			Counter: downcounter,
-			Writer:  outboundLink.Writer,
+		if q := d.quota(sessionInbound.Tag, user.Email); q != nil {
+			sessionInbound.CanSpliceCopy = 3
+			packet := network != net.Network_TCP
+			inboundLink.Writer = &quotaWriter{inboundLink.Writer, quotaGate{q, &ts.UpCounter, packet}}
+			outboundLink.Writer = &quotaWriter{outboundLink.Writer, quotaGate{q, &ts.DownCounter, packet}}
+		} else {
+			upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter}
+			downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
+			inboundLink.Writer = &dispatcher.SizeStatWriter{
+				Counter: upcounter,
+				Writer:  inboundLink.Writer,
+			}
+			outboundLink.Writer = &dispatcher.SizeStatWriter{
+				Counter: downcounter,
+				Writer:  outboundLink.Writer,
+			}
 		}
 	}
 
@@ -382,6 +391,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		managedWriter := &ManagedWriter{
 			writer:  outbound.Writer,
 			manager: lm,
+			conn:    sessionInbound.Conn,
 		}
 		outbound.Writer = managedWriter
 		if w != nil {
@@ -391,15 +401,17 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		tc, _ := d.Counter.LoadOrStore(sessionInbound.Tag, counter.NewTrafficCounter())
 		t := tc.(*counter.TrafficCounter)
 		ts := t.GetCounter(user.Email)
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
-		outbound.Reader = &CounterReader{
-			Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
-			Counter: &ts.UpCounter,
-		}
-		lm.AddLink(managedWriter, outbound.Reader)
-		outbound.Writer = &dispatcher.SizeStatWriter{
-			Counter: downcounter,
-			Writer:  outbound.Writer,
+		reader := &CounterReader{Reader: &buf.TimeoutWrapperReader{Reader: outbound.Reader}, Counter: &ts.UpCounter}
+		outbound.Reader = reader
+		lm.AddLink(managedWriter, reader)
+		defer lm.RemoveWriter(managedWriter)
+		if q := d.quota(sessionInbound.Tag, user.Email); q != nil {
+			sessionInbound.CanSpliceCopy = 3
+			packet := destination.Network != net.Network_TCP
+			reader.gate = &quotaGate{q, &ts.UpCounter, packet}
+			outbound.Writer = &quotaWriter{outbound.Writer, quotaGate{q, &ts.DownCounter, packet}}
+		} else {
+			outbound.Writer = &dispatcher.SizeStatWriter{Counter: &counter.XrayTrafficCounter{V: &ts.DownCounter}, Writer: outbound.Writer}
 		}
 	}
 

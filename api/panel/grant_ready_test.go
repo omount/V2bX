@@ -19,6 +19,7 @@ func TestGrantAppliedHandshake(t *testing.T) {
 			t.Errorf("poll %d got %q want %q", count, got, expected)
 		}
 		count++
+		w.Header().Set("X-Grant-Quota", "1")
 		w.Header().Set("X-Grant-Protocol", "1")
 		w.Header().Set("X-Grant-Revision", fmt.Sprint(count))
 		fmt.Fprint(w, `{"users":[]}`)

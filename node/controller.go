@@ -95,6 +95,7 @@ func (c *Controller) Start() error {
 		return fmt.Errorf("add new node error: %s", err)
 	}
 	if c.apiClient.GrantMode() {
+		c.grantCore.SetCreditSource(c.tag, c.apiClient.ClaimBytes)
 		c.grantCore.SetGrantSink(c.tag, c.apiClient.PersistGrants)
 		c.grantedAt = time.Now().Unix()
 		c.userList = validUsers(c.userList, c.grantedAt)
@@ -128,8 +129,14 @@ func (c *Controller) Close() error {
 			c.expiry.Close()
 		}
 		if c.grantCore != nil {
+			if err := c.server.DelUsers(c.userList, c.tag, c.info); err != nil {
+				log.WithError(err).Error("Final grant revocation failed")
+			}
 			if err := c.grantCore.CheckpointGrants(c.tag); err != nil {
 				log.WithError(err).Error("Final grant checkpoint failed")
+			}
+			if err := c.apiClient.FlushGrants(); err != nil {
+				log.WithError(err).Warn("Final report queued")
 			}
 			c.grantCore.SetGrantSink(c.tag, nil)
 		}

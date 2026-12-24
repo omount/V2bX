@@ -42,7 +42,7 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 		req.SetHeader("X-Grant-Fallback", "1")
 	}
 	if c.GrantMode() {
-		req.SetHeader("X-Grant-Protocol", "1").SetQueryParam("grant_version", "1")
+		req.SetHeader("X-Grant-Quota", "1").SetHeader("X-Grant-Protocol", "1").SetQueryParam("grant_version", "1")
 		if revision := c.appliedRevision(); revision != "" {
 			req.SetHeader("X-Grant-Applied", revision)
 		}
@@ -56,7 +56,7 @@ func (c *Client) GetUserList() ([]UserInfo, error) {
 	}
 	defer r.RawResponse.Body.Close()
 
-	if c.GrantMode() && (r.Header().Get("X-Grant-Protocol") != "1" || r.StatusCode() != 200) {
+	if c.GrantMode() && (r.Header().Get("X-Grant-Quota") != "1" || r.Header().Get("X-Grant-Protocol") != "1" || r.StatusCode() != 200) {
 		return nil, fmt.Errorf("full grant snapshot required")
 	}
 	if c.FallbackOnly() && r.Header().Get("X-Grant-Fallback") != "1" {
@@ -149,6 +149,7 @@ func (c *Client) GetUserAlive() (map[int]int, error) {
 }
 
 type UserTraffic struct {
+	Returned int64
 	GrantID  string
 	UID      int
 	Upload   int64
@@ -188,17 +189,11 @@ func (c *Client) ReportUserTraffic(userTraffic []UserTraffic) error {
 	return nil
 }
 
-func (c *Client) ReportNodeOnlineUsers(data *map[int][]string) error {
+func (c *Client) ReportNodeOnlineUsers(data map[string][]string) error {
 	const path = "/api/v1/server/UniProxy/alive"
 	r, err := c.client.R().
 		SetBody(data).
 		ForceContentType("application/json").
 		Post(path)
-	err = c.checkResponse(r, path, err)
-
-	if err != nil {
-		return nil
-	}
-
-	return nil
+	return c.checkResponse(r, path, err)
 }

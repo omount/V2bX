@@ -13,6 +13,7 @@ func TestFallbackHandshake(t *testing.T) {
 		if r.Header.Get("X-Grant-Fallback") != "1" {
 			t.Error("missing opt-in")
 		}
+		w.Header().Set("X-Grant-Quota", "1")
 		w.Header().Set("X-Grant-Protocol", "1")
 		w.Header().Set("X-Grant-Revision", "1")
 		if r.URL.Query().Get("node_id") == "1" {

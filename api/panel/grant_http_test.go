@@ -18,6 +18,7 @@ func TestGrantHTTP(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/server/UniProxy/user":
+			w.Header().Set("X-Grant-Quota", "1")
 			w.Header().Set("X-Grant-Protocol", "1")
 			w.Header().Set("X-Grant-Revision", "5")
 			fmt.Fprint(w, `{"users":[{"id":4,"grant":"g","uuid":"a","lease_expires":1234}]}`)

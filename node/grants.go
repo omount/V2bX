@@ -8,8 +8,10 @@ import (
 )
 
 type grantMeter interface {
+	SetCreditSource(string, func(string, int64) (int64, error))
 	SetGrantSink(string, func([]panel.UserTraffic) error)
 	CheckpointGrants(string) error
+	OnlineGrants(string, []panel.UserInfo) []string
 }
 
 func (c *Controller) prepareGrantNode(n *panel.NodeInfo) error {

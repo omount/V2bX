@@ -136,3 +136,7 @@ support, payment and unrelated-site denial through a real tunnel before rollout.
 Run with `GOEXPERIMENT=jsonv2`: `go test ./api/panel ./core/xray ./core/xray/app/dispatcher ./node -run 'TestGrant|TestLease|TestFallback' -count=1`.
 Tests that perform external ACME registration require the explicit
 `acme_integration` build tag.
+
+### Grant quota
+
+Upgrade the API schema and node together. Managed nodes negotiate `X-Grant-Quota: 1` and request payload bytes via `POST /api/v1/server/UniProxy/grant-credit`. Each grant shares its allowance across connections and both directions. The durable grant-push batch includes unused bytes in `returned`. Replay the same batch until acknowledged. The API releases any remaining balance 45 seconds after grant expiry on a five-second sweep. Late batches for recovered grants are acknowledged without debiting the user. A failed write returns credit locally. A successful write measures forwarding, not a client read.

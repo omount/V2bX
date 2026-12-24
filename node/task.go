@@ -17,6 +17,8 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 		Execute:  c.nodeInfoMonitor,
 	}
 	if c.apiClient.GrantMode() {
+		// Bound unreported usage if the process is killed. Only grant nodes.
+		node.PushInterval = min(node.PushInterval, 2*time.Second)
 		c.nodeInfoMonitorPeriodic.Execute = c.refreshGrants
 		c.expiry = &task.Task{Interval: time.Second, Execute: c.expireGrants}
 		_ = c.expiry.Start(false)

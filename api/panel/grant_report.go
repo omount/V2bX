@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 )
 
 type GrantDelta struct {
+	Returned   int64  `json:"returned,omitempty"`
 	GrantID    string `json:"grant_id"`
 	Seq        int64  `json:"seq"`
 	RawU       int64  `json:"raw_u"`
@@ -104,11 +106,11 @@ func (q *grantQueue) enqueue(rows []UserTraffic, now int64) error {
 		if r.GrantID == "" || r.Upload < 0 || r.Download < 0 || now <= 0 {
 			return errors.New("invalid grant delta")
 		}
-		if r.Upload == 0 && r.Download == 0 {
+		if r.Upload == 0 && r.Download == 0 && r.Returned == 0 {
 			continue
 		}
 		s.Seq++
-		b.Items = append(b.Items, GrantDelta{r.GrantID, s.Seq, r.Upload, r.Download, now})
+		b.Items = append(b.Items, GrantDelta{r.Returned, r.GrantID, s.Seq, r.Upload, r.Download, now})
 	}
 	if len(b.Items) == 0 {
 		return nil
@@ -225,4 +227,20 @@ func (c *Client) FlushGrants() error {
 		return errors.New("pending grant deliveries")
 	}
 	return nil
+}
+
+func (c *Client) ClaimBytes(grant string, want int64) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	r, err := c.client.R().SetContext(ctx).SetHeader("X-Grant-Quota", "1").SetBody(map[string]any{"grant": grant, "bytes": want}).Post("/api/v1/server/UniProxy/grant-credit")
+	if err != nil || r.StatusCode() != 200 {
+		return 0, errors.New("quota unavailable")
+	}
+	var reply struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if json.Unmarshal(r.Body(), &reply) != nil || reply.Bytes < 0 || reply.Bytes > want {
+		return 0, errors.New("invalid quota")
+	}
+	return reply.Bytes, nil
 }

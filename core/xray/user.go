@@ -39,6 +39,7 @@ func (c *Xray) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) e
 	defer c.users.mapLock.Unlock()
 	for i := range users {
 		user = format.UserTag(tag, users[i].Uuid)
+		c.dispatcher.RevokeQuota(user)
 		c.dispatcher.RemoveFallbackUser(tag, user)
 		err = userManager.RemoveUser(context.Background(), user)
 		if err != nil {
@@ -47,12 +48,14 @@ func (c *Xray) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) e
 		if v, ok := c.dispatcher.LinkManagers.LoadAndDelete(user); ok {
 			v.(*dispatcher.LinkManager).CloseAll()
 		}
+		c.dispatcher.DrainQuota(user)
 	}
 	if err := c.checkpointLocked(tag); err != nil {
 		return err
 	}
 	for i := range users {
 		user = format.UserTag(tag, users[i].Uuid)
+		c.dispatcher.ForgetQuota(user)
 		delete(c.users.grantMap, user)
 		delete(c.users.uidMap, user)
 		if v, ok := c.dispatcher.Counter.Load(tag); ok {
@@ -141,6 +144,7 @@ func (c *Xray) AddUsers(p *vCore.AddUsersParams) (added int, err error) {
 			}
 			c.dispatcher.SetFallbackUser(p.Tag, mUser, p.Users[i].FallbackDomains)
 		}
+		c.dispatcher.BindQuota(p.Tag, mUser, p.Users[i].Grant, p.Users[i].LeaseExpires)
 		err = man.AddUser(context.Background(), mUser)
 		if err != nil {
 			return 0, err
