@@ -39,19 +39,28 @@ func (c *Xray) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo) e
 	defer c.users.mapLock.Unlock()
 	for i := range users {
 		user = format.UserTag(tag, users[i].Uuid)
+		c.dispatcher.RevokeQuota(user)
+		c.dispatcher.RemoveFallbackUser(tag, user)
 		err = userManager.RemoveUser(context.Background(), user)
 		if err != nil {
 			return err
 		}
+		if v, ok := c.dispatcher.LinkManagers.LoadAndDelete(user); ok {
+			v.(*dispatcher.LinkManager).CloseAll()
+		}
+		c.dispatcher.DrainQuota(user)
+	}
+	if err := c.checkpointLocked(tag); err != nil {
+		return err
+	}
+	for i := range users {
+		user = format.UserTag(tag, users[i].Uuid)
+		c.dispatcher.ForgetQuota(user)
+		delete(c.users.grantMap, user)
 		delete(c.users.uidMap, user)
 		if v, ok := c.dispatcher.Counter.Load(tag); ok {
 			tc := v.(*counter.TrafficCounter)
 			tc.Delete(user)
-		}
-		if v, ok := c.dispatcher.LinkManagers.Load(user); ok {
-			lm := v.(*dispatcher.LinkManager)
-			lm.CloseAll()
-			c.dispatcher.LinkManagers.Delete(user)
 		}
 	}
 	return nil
@@ -61,6 +70,9 @@ func (x *Xray) GetUserTrafficSlice(tag string, reset bool) ([]panel.UserTraffic,
 	trafficSlice := make([]panel.UserTraffic, 0)
 	x.users.mapLock.RLock()
 	defer x.users.mapLock.RUnlock()
+	if x.users.sinks[tag] != nil {
+		return nil, fmt.Errorf("legacy counter path disabled for grant node")
+	}
 	if v, ok := x.dispatcher.Counter.Load(tag); ok {
 		c := v.(*counter.TrafficCounter)
 		c.Counters.Range(func(key, value interface{}) bool {
@@ -70,8 +82,8 @@ func (x *Xray) GetUserTrafficSlice(tag string, reset bool) ([]panel.UserTraffic,
 			down := traffic.DownCounter.Load()
 			if up+down > x.nodeReportMinTrafficBytes[tag] {
 				if reset {
-					traffic.UpCounter.Store(0)
-					traffic.DownCounter.Store(0)
+					up = traffic.UpCounter.Swap(0)
+					down = traffic.DownCounter.Swap(0)
 				}
 				if x.users.uidMap[email] == 0 {
 					c.Delete(email)
@@ -97,7 +109,9 @@ func (c *Xray) AddUsers(p *vCore.AddUsersParams) (added int, err error) {
 	c.users.mapLock.Lock()
 	defer c.users.mapLock.Unlock()
 	for i := range p.Users {
-		c.users.uidMap[format.UserTag(p.Tag, p.Users[i].Uuid)] = p.Users[i].Id
+		key := format.UserTag(p.Tag, p.Users[i].Uuid)
+		c.users.uidMap[key] = p.Users[i].Id
+		c.users.grantMap[key] = p.Users[i].Grant
 	}
 	var users []*protocol.User
 	switch p.NodeInfo.Type {
@@ -119,11 +133,18 @@ func (c *Xray) AddUsers(p *vCore.AddUsersParams) (added int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("get user manager error: %s", err)
 	}
-	for _, u := range users {
+	for i, u := range users {
 		mUser, err := u.ToMemoryUser()
 		if err != nil {
 			return 0, err
 		}
+		if p.Users[i].Fallback {
+			if !p.NodeInfo.FallbackOnly {
+				return 0, fmt.Errorf("fallback requires restricted inbound")
+			}
+			c.dispatcher.SetFallbackUser(p.Tag, mUser, p.Users[i].FallbackDomains)
+		}
+		c.dispatcher.BindQuota(p.Tag, mUser, p.Users[i].Grant, p.Users[i].LeaseExpires)
 		err = man.AddUser(context.Background(), mUser)
 		if err != nil {
 			return 0, err

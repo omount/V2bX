@@ -5,6 +5,7 @@ package dispatcher
 import (
 	"context"
 	"fmt"
+	stdnet "net"
 	"regexp"
 	"strings"
 	"sync"
@@ -102,13 +103,15 @@ func (r *cachedReader) Interrupt() {
 
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
-	ohm          outbound.Manager
-	router       routing.Router
-	policy       policy.Manager
-	stats        stats.Manager
-	fdns         dns.FakeDNSEngine
-	Counter      sync.Map
-	LinkManagers sync.Map // map[string]*LinkManager
+	fallback        sync.Map
+	sources, quotas sync.Map
+	ohm             outbound.Manager
+	router          routing.Router
+	policy          policy.Manager
+	stats           stats.Manager
+	fdns            dns.FakeDNSEngine
+	Counter         sync.Map
+	LinkManagers    sync.Map // map[string]*LinkManager
 }
 
 func init() {
@@ -194,18 +197,12 @@ func (d *DefaultDispatcher) getLink(ctx context.Context, network net.Network) (*
 			common.Interrupt(inboundLink.Reader)
 			return nil, nil, nil, errors.New("Limited ", user.Email, " by conn or ip")
 		}
-		var lm *LinkManager
-		if lmloaded, ok := d.LinkManagers.Load(user.Email); !ok {
-			lm = &LinkManager{
-				links: make(map[*ManagedWriter]buf.Reader),
-			}
-			d.LinkManagers.Store(user.Email, lm)
-		} else {
-			lm = lmloaded.(*LinkManager)
-		}
+		lmValue, _ := d.LinkManagers.LoadOrStore(user.Email, &LinkManager{links: make(map[*ManagedWriter]buf.Reader)})
+		lm := lmValue.(*LinkManager)
 		managedWriter := &ManagedWriter{
 			writer:  uplinkWriter,
 			manager: lm,
+			conn:    sessionInbound.Conn,
 		}
 		lm.AddLink(managedWriter, outboundLink.Reader)
 		inboundLink.Writer = managedWriter
@@ -214,24 +211,25 @@ func (d *DefaultDispatcher) getLink(ctx context.Context, network net.Network) (*
 			inboundLink.Writer = rate.NewRateLimitWriter(inboundLink.Writer, w)
 			outboundLink.Writer = rate.NewRateLimitWriter(outboundLink.Writer, w)
 		}
-		var t *counter.TrafficCounter
-		if c, ok := d.Counter.Load(sessionInbound.Tag); !ok {
-			t = counter.NewTrafficCounter()
-			d.Counter.Store(sessionInbound.Tag, t)
-		} else {
-			t = c.(*counter.TrafficCounter)
-		}
-
+		tc, _ := d.Counter.LoadOrStore(sessionInbound.Tag, counter.NewTrafficCounter())
+		t := tc.(*counter.TrafficCounter)
 		ts := t.GetCounter(user.Email)
-		upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter}
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
-		inboundLink.Writer = &dispatcher.SizeStatWriter{
-			Counter: upcounter,
-			Writer:  inboundLink.Writer,
-		}
-		outboundLink.Writer = &dispatcher.SizeStatWriter{
-			Counter: downcounter,
-			Writer:  outboundLink.Writer,
+		if q := d.quota(sessionInbound.Tag, user.Email); q != nil {
+			sessionInbound.CanSpliceCopy = 3
+			packet := network != net.Network_TCP
+			inboundLink.Writer = &quotaWriter{inboundLink.Writer, quotaGate{q, &ts.UpCounter, packet}}
+			outboundLink.Writer = &quotaWriter{outboundLink.Writer, quotaGate{q, &ts.DownCounter, packet}}
+		} else {
+			upcounter := &counter.XrayTrafficCounter{V: &ts.UpCounter}
+			downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
+			inboundLink.Writer = &dispatcher.SizeStatWriter{
+				Counter: upcounter,
+				Writer:  inboundLink.Writer,
+			}
+			outboundLink.Writer = &dispatcher.SizeStatWriter{
+				Counter: downcounter,
+				Writer:  outboundLink.Writer,
+			}
 		}
 	}
 
@@ -306,7 +304,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	if err != nil {
 		return nil, err
 	}
-	if !sniffingRequest.Enabled {
+	if d.restricted(ctx) || !sniffingRequest.Enabled {
 		go d.routedDispatch(ctx, outbound, destination, l, "")
 	} else {
 		go func() {
@@ -388,47 +386,37 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			common.Interrupt(outbound.Reader)
 			return errors.New("Limited ", user.Email, " by conn or ip")
 		}
-		var lm *LinkManager
-		if lmloaded, ok := d.LinkManagers.Load(user.Email); !ok {
-			lm = &LinkManager{
-				links: make(map[*ManagedWriter]buf.Reader),
-			}
-			d.LinkManagers.Store(user.Email, lm)
-		} else {
-			lm = lmloaded.(*LinkManager)
-		}
+		lmValue, _ := d.LinkManagers.LoadOrStore(user.Email, &LinkManager{links: make(map[*ManagedWriter]buf.Reader)})
+		lm := lmValue.(*LinkManager)
 		managedWriter := &ManagedWriter{
 			writer:  outbound.Writer,
 			manager: lm,
+			conn:    sessionInbound.Conn,
 		}
 		outbound.Writer = managedWriter
 		if w != nil {
 			sessionInbound.CanSpliceCopy = 3
 			outbound.Writer = rate.NewRateLimitWriter(outbound.Writer, w)
 		}
-		var t *counter.TrafficCounter
-		if c, ok := d.Counter.Load(sessionInbound.Tag); !ok {
-			t = counter.NewTrafficCounter()
-			d.Counter.Store(sessionInbound.Tag, t)
-		} else {
-			t = c.(*counter.TrafficCounter)
-		}
-
+		tc, _ := d.Counter.LoadOrStore(sessionInbound.Tag, counter.NewTrafficCounter())
+		t := tc.(*counter.TrafficCounter)
 		ts := t.GetCounter(user.Email)
-		downcounter := &counter.XrayTrafficCounter{V: &ts.DownCounter}
-		outbound.Reader = &CounterReader{
-			Reader:  &buf.TimeoutWrapperReader{Reader: outbound.Reader},
-			Counter: &ts.UpCounter,
-		}
-		lm.AddLink(managedWriter, outbound.Reader)
-		outbound.Writer = &dispatcher.SizeStatWriter{
-			Counter: downcounter,
-			Writer:  outbound.Writer,
+		reader := &CounterReader{Reader: &buf.TimeoutWrapperReader{Reader: outbound.Reader}, Counter: &ts.UpCounter}
+		outbound.Reader = reader
+		lm.AddLink(managedWriter, reader)
+		defer lm.RemoveWriter(managedWriter)
+		if q := d.quota(sessionInbound.Tag, user.Email); q != nil {
+			sessionInbound.CanSpliceCopy = 3
+			packet := destination.Network != net.Network_TCP
+			reader.gate = &quotaGate{q, &ts.UpCounter, packet}
+			outbound.Writer = &quotaWriter{outbound.Writer, quotaGate{q, &ts.DownCounter, packet}}
+		} else {
+			outbound.Writer = &dispatcher.SizeStatWriter{Counter: &counter.XrayTrafficCounter{V: &ts.DownCounter}, Writer: outbound.Writer}
 		}
 	}
 
 	sniffingRequest := content.SniffingRequest
-	if !sniffingRequest.Enabled {
+	if d.restricted(ctx) || !sniffingRequest.Enabled {
 		d.routedDispatch(ctx, outbound, destination, limit, "")
 	} else {
 		cReader := &cachedReader{
@@ -562,6 +550,19 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		}
 	}
 
+	if d.restricted(ctx) {
+		pinned, ok := d.pinFallback(ctx, sessionInbound, link, ob.OriginalTarget, stdnet.DefaultResolver.LookupNetIP)
+		if !ok {
+			common.Close(link.Writer)
+			common.Interrupt(link.Reader)
+			return
+		}
+		// Only the node's own freedom outbound may dial the validated IP.
+		ob.Target = pinned
+		ob.RouteTarget = net.Destination{}
+		destination = pinned
+		ctx = session.SetForcedOutboundTagToContext(ctx, sessionInbound.Tag)
+	}
 	var handler outbound.Handler
 
 	routingLink := routing_session.AsRoutingContext(ctx)

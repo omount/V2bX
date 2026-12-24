@@ -1,8 +1,10 @@
 package node
 
 import (
-	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/InazumaV/V2bX/api/panel"
 	"github.com/InazumaV/V2bX/common/task"
@@ -13,6 +15,12 @@ import (
 )
 
 type Controller struct {
+	grantMu                   sync.Mutex
+	grantCore                 grantMeter
+	reportAt                  atomic.Int64
+	grantedAt                 int64
+	closed                    bool
+	expiry                    *task.Task
 	server                    vCore.Core
 	apiClient                 *panel.Client
 	tag                       string
@@ -47,14 +55,17 @@ func (c *Controller) Start() error {
 	if err != nil {
 		return fmt.Errorf("get node info error: %s", err)
 	}
+	if c.apiClient.GrantMode() {
+		if err := c.prepareGrantNode(node); err != nil {
+			return err
+		}
+	}
 	// Update user
 	c.userList, err = c.apiClient.GetUserList()
 	if err != nil {
 		return fmt.Errorf("get user list error: %s", err)
 	}
-	if len(c.userList) == 0 {
-		return errors.New("add users error: not have any user")
-	}
+	c.userList = validUsers(c.userList, time.Now().Unix())
 	c.aliveMap, err = c.apiClient.GetUserAlive()
 	if err != nil {
 		return fmt.Errorf("failed to get user alive list: %s", err)
@@ -83,6 +94,12 @@ func (c *Controller) Start() error {
 	if err != nil {
 		return fmt.Errorf("add new node error: %s", err)
 	}
+	if c.apiClient.GrantMode() {
+		c.grantCore.SetCreditSource(c.tag, c.apiClient.ClaimBytes)
+		c.grantCore.SetGrantSink(c.tag, c.apiClient.PersistGrants)
+		c.grantedAt = time.Now().Unix()
+		c.userList = validUsers(c.userList, c.grantedAt)
+	}
 	added, err := c.server.AddUsers(&vCore.AddUsersParams{
 		Tag:      c.tag,
 		Users:    c.userList,
@@ -92,6 +109,11 @@ func (c *Controller) Start() error {
 		return fmt.Errorf("add users error: %s", err)
 	}
 	log.WithField("tag", c.tag).Infof("Added %d new users", added)
+	if c.apiClient.GrantMode() {
+		c.apiClient.MarkGrantApplied()
+		// Readiness requires a real checkpoint, even for an empty user set.
+		_ = c.reportUserTrafficTask()
+	}
 	c.info = node
 	c.startTasks(node)
 	return nil
@@ -99,6 +121,26 @@ func (c *Controller) Start() error {
 
 // Close implement the Close() function of the service interface
 func (c *Controller) Close() error {
+	if c.apiClient.GrantMode() {
+		c.grantMu.Lock()
+		defer c.grantMu.Unlock()
+		c.closed = true
+		if c.expiry != nil {
+			c.expiry.Close()
+		}
+		if c.grantCore != nil {
+			if err := c.server.DelUsers(c.userList, c.tag, c.info); err != nil {
+				log.WithError(err).Error("Final grant revocation failed")
+			}
+			if err := c.grantCore.CheckpointGrants(c.tag); err != nil {
+				log.WithError(err).Error("Final grant checkpoint failed")
+			}
+			if err := c.apiClient.FlushGrants(); err != nil {
+				log.WithError(err).Warn("Final report queued")
+			}
+			c.grantCore.SetGrantSink(c.tag, nil)
+		}
+	}
 	limiter.DeleteLimiter(c.tag)
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()

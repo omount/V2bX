@@ -20,7 +20,8 @@ import (
 var _ adapter.ConnectionTracker = (*HookServer)(nil)
 
 type HookServer struct {
-	counter sync.Map //map[string]*counter.TrafficCounter
+	sessions sessionIndex
+	counter  sync.Map //map[string]*counter.TrafficCounter
 }
 
 func (h *HookServer) ModeList() []string {
@@ -31,6 +32,7 @@ func (h *HookServer) RoutedConnection(_ context.Context, conn net.Conn, m adapte
 	l, err := limiter.GetLimiter(m.Inbound)
 	if err != nil {
 		log.Warn("get limiter for ", m.Inbound, " error: ", err)
+		_ = conn.Close()
 		return conn
 	}
 	taguuid := format.UserTag(m.Inbound, m.User)
@@ -64,14 +66,19 @@ func (h *HookServer) RoutedConnection(_ context.Context, conn net.Conn, m adapte
 			}
 		}
 	}
-	var t *counter.TrafficCounter
-	if c, ok := h.counter.Load(m.Inbound); !ok {
-		t = counter.NewTrafficCounter()
-		h.counter.Store(m.Inbound, t)
-	} else {
-		t = c.(*counter.TrafficCounter)
+	v, ok := h.counter.Load(m.Inbound)
+	if !ok {
+		v, _ = h.counter.LoadOrStore(m.Inbound, counter.NewTrafficCounter())
 	}
-	conn = counter.NewConnCounter(conn, t.GetCounter(m.User))
+	t := v.(*counter.TrafficCounter)
+	tracked, key := h.sessions.attach(m.Inbound, m.User, conn)
+	if key == "" {
+		return conn
+	}
+	if tracked != nil {
+		conn = &trackedStream{conn, tracked}
+	}
+	conn = counter.NewConnCounter(conn, t.GetCounter(key))
 	return conn
 }
 
@@ -79,6 +86,7 @@ func (h *HookServer) RoutedPacketConnection(_ context.Context, conn N.PacketConn
 	l, err := limiter.GetLimiter(m.Inbound)
 	if err != nil {
 		log.Warn("get limiter for ", m.Inbound, " error: ", err)
+		_ = conn.Close()
 		return conn
 	}
 	ip := m.Source.Addr.String()
@@ -112,13 +120,18 @@ func (h *HookServer) RoutedPacketConnection(_ context.Context, conn N.PacketConn
 			}
 		}
 	}
-	var t *counter.TrafficCounter
-	if c, ok := h.counter.Load(m.Inbound); !ok {
-		t = counter.NewTrafficCounter()
-		h.counter.Store(m.Inbound, t)
-	} else {
-		t = c.(*counter.TrafficCounter)
+	v, ok := h.counter.Load(m.Inbound)
+	if !ok {
+		v, _ = h.counter.LoadOrStore(m.Inbound, counter.NewTrafficCounter())
 	}
-	conn = counter.NewPacketConnCounter(conn, t.GetCounter(m.User))
+	t := v.(*counter.TrafficCounter)
+	tracked, key := h.sessions.attach(m.Inbound, m.User, conn)
+	if key == "" {
+		return conn
+	}
+	if tracked != nil {
+		conn = &trackedPacket{conn, tracked}
+	}
+	conn = counter.NewPacketConnCounter(conn, t.GetCounter(key))
 	return conn
 }

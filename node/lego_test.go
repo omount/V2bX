@@ -1,3 +1,5 @@
+//go:build acme_integration
+
 package node
 
 import (

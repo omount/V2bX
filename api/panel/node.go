@@ -20,6 +20,7 @@ const (
 )
 
 type NodeInfo struct {
+	FallbackOnly bool
 	Id           int
 	Type         string
 	Security     int

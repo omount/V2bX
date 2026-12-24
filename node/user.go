@@ -1,14 +1,37 @@
 package node
 
 import (
-	"strconv"
+	"fmt"
+	"time"
 
 	"github.com/InazumaV/V2bX/api/panel"
 	log "github.com/sirupsen/logrus"
 )
 
 func (c *Controller) reportUserTrafficTask() (err error) {
-	userTraffic, _ := c.server.GetUserTrafficSlice(c.tag, true)
+	var userTraffic []panel.UserTraffic
+	var grants []string
+	if c.apiClient.GrantMode() {
+		c.grantMu.Lock()
+		if c.closed {
+			c.grantMu.Unlock()
+			return nil
+		}
+		err = c.grantCore.CheckpointGrants(c.tag)
+		grants = c.grantCore.OnlineGrants(c.tag, c.userList)
+		c.grantMu.Unlock()
+		if err == nil {
+			err = c.apiClient.FlushGrants()
+		}
+		c.apiClient.MarkGrantMetered(err)
+		if err != nil {
+			log.WithError(err).Error("Grant delivery pending")
+			return nil
+		}
+		c.reportAt.Store(time.Now().Unix())
+	} else {
+		userTraffic, _ = c.server.GetUserTrafficSlice(c.tag, true)
+	}
 	if len(userTraffic) > 0 {
 		err = c.apiClient.ReportUserTraffic(userTraffic)
 		if err != nil {
@@ -24,7 +47,7 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 
 	if onlineDevice, err := c.limiter.GetOnlineDevice(); err != nil {
 		log.Print(err)
-	} else if len(*onlineDevice) > 0 {
+	} else if len(*onlineDevice) > 0 || c.apiClient.GrantMode() {
 		// Only report user has traffic > 100kb to allow ping test
 		var result []panel.OnlineUser
 		var nocountUID = make(map[int]struct{})
@@ -39,12 +62,16 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 				result = append(result, online)
 			}
 		}
-		data := make(map[int][]string)
+		data := make(map[string][]string)
+		if grants != nil {
+			data["grants"] = grants
+		}
 		for _, onlineuser := range result {
 			// json structure: { UID1:["ip1","ip2"],UID2:["ip3","ip4"] }
-			data[onlineuser.UID] = append(data[onlineuser.UID], onlineuser.IP)
+			uid := fmt.Sprint(onlineuser.UID)
+			data[uid] = append(data[uid], onlineuser.IP)
 		}
-		if err = c.apiClient.ReportNodeOnlineUsers(&data); err != nil {
+		if err = c.apiClient.ReportNodeOnlineUsers(data); err != nil {
 			log.WithFields(log.Fields{
 				"tag": c.tag,
 				"err": err,
@@ -59,15 +86,18 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 	return nil
 }
 
+func userKey(u panel.UserInfo) string {
+	return fmt.Sprintf("%q/%d/%d/%q/%d/%t/%q", u.Uuid, u.Id, u.SpeedLimit, u.Grant, u.DeviceLimit, u.Fallback, u.FallbackDomains)
+}
 func compareUserList(old, new []panel.UserInfo) (deleted, added []panel.UserInfo) {
 	oldMap := make(map[string]int)
 	for i, user := range old {
-		key := user.Uuid + strconv.Itoa(user.SpeedLimit)
+		key := userKey(user)
 		oldMap[key] = i
 	}
 
 	for _, user := range new {
-		key := user.Uuid + strconv.Itoa(user.SpeedLimit)
+		key := userKey(user)
 		if _, exists := oldMap[key]; !exists {
 			added = append(added, user)
 		} else {

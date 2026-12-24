@@ -417,6 +417,7 @@ func (b *Sing) AddNode(tag string, info *panel.NodeInfo, config *conf.Options) e
 }
 
 func (b *Sing) DelNode(tag string) error {
+	b.hookServer.sessions.remove(tag, nil)
 	in := b.box.Inbound()
 	err := in.Remove(tag)
 	if err != nil {
