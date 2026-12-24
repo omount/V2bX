@@ -35,6 +35,7 @@ type queueState struct {
 }
 type grantQueue struct {
 	fallbackOnly bool
+	delivery     sync.Mutex
 	// Volatile: a restarted process must apply a fresh snapshot before advertising.
 	applied   int64
 	meteredAt time.Time
@@ -179,8 +180,24 @@ func (c *Client) MarkGrantMetered(err error) {
 	}
 	q.meteredAt = time.Now()
 }
+
+// DeliverGrants keeps a poll from mistaking the in-flight checkpoint for
+// failed delivery. Neither I/O nor the readiness wait holds the spool lock.
+func (c *Client) DeliverGrants(checkpoint func() error) error {
+	q := c.queue
+	q.delivery.Lock()
+	defer q.delivery.Unlock()
+	err := checkpoint()
+	if err == nil {
+		err = c.FlushGrants()
+	}
+	c.MarkGrantMetered(err)
+	return err
+}
 func (c *Client) appliedRevision() string {
 	q := c.queue
+	q.delivery.Lock()
+	defer q.delivery.Unlock()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.applied == 0 || q.applied != q.state.Revision || len(q.state.Pending) > 0 {
