@@ -17,13 +17,12 @@ func (c *Controller) reportUserTrafficTask() (err error) {
 			c.grantMu.Unlock()
 			return nil
 		}
-		err = c.grantCore.CheckpointGrants(c.tag)
-		grants = c.grantCore.OnlineGrants(c.tag, c.userList)
-		c.grantMu.Unlock()
-		if err == nil {
-			err = c.apiClient.FlushGrants()
-		}
-		c.apiClient.MarkGrantMetered(err)
+		err = c.apiClient.DeliverGrants(func() error {
+			defer c.grantMu.Unlock()
+			err := c.grantCore.CheckpointGrants(c.tag)
+			grants = c.grantCore.OnlineGrants(c.tag, c.userList)
+			return err
+		})
 		if err != nil {
 			log.WithError(err).Error("Grant delivery pending")
 			return nil

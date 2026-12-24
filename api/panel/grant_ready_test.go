@@ -84,3 +84,43 @@ func TestGrantMeterFreshness(t *testing.T) {
 		t.Fatal("missing spool advertised")
 	}
 }
+
+func TestGrantPollWaitsForCheckpoint(t *testing.T) {
+	q, err := openQueue(t.TempDir(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{queue: q}
+	if err = q.accept(nil, "1"); err != nil {
+		t.Fatal(err)
+	}
+	c.MarkGrantApplied()
+	for _, fail := range []bool{false, true} {
+		start, finish := make(chan struct{}), make(chan struct{})
+		go c.DeliverGrants(func() error {
+			close(start)
+			<-finish
+			if fail {
+				return errors.New("spool unavailable")
+			}
+			return nil
+		})
+		<-start
+		got := make(chan string, 1)
+		go func() { got <- c.appliedRevision() }()
+		select {
+		case <-got:
+			close(finish)
+			t.Fatal("read partial checkpoint")
+		case <-time.After(20 * time.Millisecond):
+		}
+		close(finish)
+		want := "1"
+		if fail {
+			want = ""
+		}
+		if rev := <-got; rev != want {
+			t.Fatal(rev, want)
+		}
+	}
+}
